@@ -1,7 +1,7 @@
 import copy
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -22,6 +22,7 @@ class FeatureType:
     parameters: dict
     inputs: tuple
     result: str
+    defaults: dict = field(default_factory=dict)
 
 
 TYPES = {
@@ -29,8 +30,24 @@ TYPES = {
                              {"x": False, "y": False, "width": True, "height": True}, (), "profile"),
     "circle": FeatureType(geometry.circle, {"x": False, "y": False, "diameter": True}, (), "profile"),
     "sketch": FeatureType(sketch.build, {"plane": str, "entities": list, "constraints": list}, (), "profile"),
-    "extrude": FeatureType(geometry.extrude, {"depth": True}, ("profile",), "solid"),
-    "cut": FeatureType(geometry.cut, {"depth": True}, ("solid", "profile"), "solid"),
+    "sketch_on_face": FeatureType(sketch.build_on_face, {"face": dict, "entities": list,
+                                                       "constraints": list}, ("solid",), "profile"),
+    "extrude": FeatureType(geometry.extrude, {"depth": True, "reverse": bool}, ("profile",), "solid",
+                           {"reverse": False}),
+    "extrude_through": FeatureType(geometry.extrude_through, {"reverse": bool}, ("profile", "solid"),
+                                   "solid", {"reverse": False}),
+    "cut": FeatureType(geometry.cut, {"depth": True, "reverse": bool}, ("solid", "profile"), "solid",
+                       {"reverse": False}),
+    "cut_through": FeatureType(geometry.cut_through, {}, ("solid", "profile"), "solid"),
+    "revolve": FeatureType(geometry.revolve, {"angle": True, "axis_x": False, "axis_y": False,
+                                             "axis_z": False, "dir_x": False, "dir_y": False,
+                                             "dir_z": False}, ("profile",), "solid",
+                           {"axis_x": 0, "axis_y": 0, "axis_z": 0, "dir_x": 0, "dir_y": 1, "dir_z": 0}),
+    "fuse": FeatureType(geometry.fuse, {}, ("solid", "solid"), "solid"),
+    "subtract": FeatureType(geometry.subtract, {}, ("solid", "solid"), "solid"),
+    "intersect": FeatureType(geometry.intersect, {}, ("solid", "solid"), "solid"),
+    "fillet": FeatureType(geometry.fillet, {"radius": True, "edges": list}, ("solid",), "solid"),
+    "chamfer": FeatureType(geometry.chamfer, {"size": True, "edges": list}, ("solid",), "solid"),
 }
 
 
@@ -58,8 +75,10 @@ def build(data):
         if not isinstance(feature.get("name"), str):
             raise ModelError("invalid_feature", "Expected a feature name", key)
         parameters = feature.get("parameters")
-        if not isinstance(parameters, dict) or parameters.keys() != spec.parameters.keys():
+        if (not isinstance(parameters, dict)
+                or (spec.defaults.keys() | parameters.keys()) != spec.parameters.keys()):
             raise ModelError("invalid_parameters", f"Expected {', '.join(spec.parameters)}", key)
+        parameters = {**spec.defaults, **parameters}
         for name, positive in spec.parameters.items():
             value = parameters[name]
             if isinstance(positive, type):
@@ -85,7 +104,7 @@ def build(data):
             if spec.result == "solid":
                 if len(shape.Solids) != 1 or shape.Volume <= 0:
                     raise ValueError("Expected one solid with positive volume")
-                if kind == "cut" and shape.Volume >= shapes[0].Volume:
+                if kind in ("cut", "cut_through", "subtract") and shape.Volume >= shapes[0].Volume:
                     raise ValueError("The cut must remove material")
                 body = shape
         except (sketch.SketchError, geometry.ProfileError) as error:

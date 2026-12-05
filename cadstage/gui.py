@@ -6,12 +6,24 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .api import dispatch
 from .document import Document, TYPES
 from .sketch_gui import SketchDialog
+from .topology import choices
 
 
 LABELS = {"rectangle": "Прямоугольник", "circle": "Окружность", "sketch": "Эскиз",
-          "extrude": "Выдавливание", "cut": "Вырез",
+          "sketch_on_face": "Эскиз на грани", "extrude": "Выдавливание", "cut": "Вырез",
+          "extrude_through": "Выдавить через тело", "cut_through": "Вырез насквозь",
+          "revolve": "Вращение", "fuse": "Объединить", "subtract": "Вычесть",
+          "intersect": "Пересечь", "fillet": "Скругление", "chamfer": "Фаска",
           "x": "X", "y": "Y", "width": "Ширина", "height": "Высота",
-          "diameter": "Диаметр", "depth": "Глубина"}
+          "diameter": "Диаметр", "depth": "Глубина", "reverse": "Обратное направление",
+          "angle": "Угол", "axis_x": "Начало оси X", "axis_y": "Начало оси Y",
+          "axis_z": "Начало оси Z", "dir_x": "Направление X", "dir_y": "Направление Y",
+          "dir_z": "Направление Z", "radius": "Радиус", "size": "Размер фаски"}
+ICONS = {"open": "↗", "save": "↓", "export": "↑", "undo": "↶", "redo": "↷",
+         "rectangle": "□", "circle": "○", "sketch": "∠", "sketch_on_face": "▱",
+         "extrude": "◇", "cut": "⊖", "extrude_through": "⇧", "cut_through": "⇩",
+         "revolve": "⟳", "fuse": "⊕", "subtract": "⊟", "intersect": "∩",
+         "fillet": "◜", "chamfer": "◩", "fit": "⊙"}
 
 
 class Viewport(QtWidgets.QWidget):
@@ -20,10 +32,16 @@ class Viewport(QtWidgets.QWidget):
         self.setMinimumSize(420, 300)
         self.yaw, self.pitch, self.zoom = -0.65, 0.9, 1
         self.vertices, self.triangles = [], []
+        self.overlays = []
         self.drag = None
 
     def set_shape(self, shape):
         self.vertices, self.triangles = shape.tessellate(0.035) if shape is not None else ([], [])
+        self.overlays.clear()
+        self.update()
+
+    def highlight(self, elements):
+        self.overlays = [edge.discretize(Number=32) for element in elements for edge in element.Edges]
         self.update()
 
     def mousePressEvent(self, event):
@@ -59,18 +77,23 @@ class Viewport(QtWidgets.QWidget):
             return
         cs, sn = math.cos(self.yaw), math.sin(self.yaw)
         ct, st = math.cos(self.pitch), math.sin(self.pitch)
-        points = []
-        for vertex in self.vertices:
+        def camera(vertex):
             x = vertex.x * cs - vertex.y * sn
             y = vertex.x * sn + vertex.y * cs
-            points.append((x, ct * y - st * vertex.z, st * y + ct * vertex.z))
+            return x, ct * y - st * vertex.z, st * y + ct * vertex.z
+
+        points = [camera(vertex) for vertex in self.vertices]
         low_x, high_x = min(p[0] for p in points), max(p[0] for p in points)
         low_y, high_y = min(p[1] for p in points), max(p[1] for p in points)
         scale = 0.78 * self.zoom * min(self.width() / max(high_x - low_x, 1e-8),
                                         self.height() / max(high_y - low_y, 1e-8))
         center_x, center_y = (low_x + high_x) / 2, (low_y + high_y) / 2
-        screen = [QtCore.QPointF(self.width() / 2 + scale * (x - center_x),
-                                 self.height() / 2 - scale * (y - center_y)) for x, y, _ in points]
+        def screen_point(point):
+            x, y, _ = point
+            return QtCore.QPointF(self.width() / 2 + scale * (x - center_x),
+                                  self.height() / 2 - scale * (y - center_y))
+
+        screen = [screen_point(point) for point in points]
         for a, b, c in sorted(self.triangles, key=lambda tri: sum(points[i][2] for i in tri)):
             u, v = self.vertices[b] - self.vertices[a], self.vertices[c] - self.vertices[a]
             normal = u.cross(v)
@@ -79,6 +102,49 @@ class Viewport(QtWidgets.QWidget):
             painter.setBrush(color)
             painter.setPen(QtGui.QPen(color, 0))
             painter.drawPolygon(QtGui.QPolygonF([screen[a], screen[b], screen[c]]))
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setPen(QtGui.QPen(QtGui.QColor("#db5d16"), 3))
+        for line in self.overlays:
+            painter.drawPolyline(QtGui.QPolygonF([screen_point(camera(vertex)) for vertex in line]))
+
+
+class ElementPicker(QtWidgets.QDialog):
+    def __init__(self, parent, body, kind, current=()):
+        super().__init__(parent)
+        self.setWindowTitle("Выбрать плоскую грань" if kind == "face" else "Выбрать рёбра")
+        self.elements = list(choices(body, kind))
+        self.view = Viewport()
+        self.view.set_shape(body)
+        self.items = QtWidgets.QListWidget()
+        if kind == "edge":
+            self.items.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        for label, _, _ in self.elements:
+            self.items.addItem(label)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                            QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        def update_selection():
+            self.view.highlight([item[2] for item in self.selected()])
+            buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.selected()))
+
+        self.items.itemSelectionChanged.connect(update_selection)
+        body_layout = QtWidgets.QHBoxLayout()
+        body_layout.addWidget(self.items, 1)
+        body_layout.addWidget(self.view, 2)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(body_layout)
+        layout.addWidget(buttons)
+        if kind == "face" and self.elements and not current:
+            self.items.setCurrentRow(0)
+        for row, (_, reference, _) in enumerate(self.elements):
+            if reference in current:
+                self.items.item(row).setSelected(True)
+        update_selection()
+
+    def selected(self):
+        return [self.elements[self.items.row(item)] for item in self.items.selectedItems()]
 
 
 class Window(QtWidgets.QMainWindow):
@@ -118,7 +184,9 @@ class Window(QtWidgets.QMainWindow):
                                     "Ctrl+Y", "redo")
         toolbar.addSeparator()
         for kind in TYPES:
-            self.add_action(toolbar, operations, LABELS[kind], lambda kind=kind: self.add_feature(kind),
+            primary = toolbar if kind in ("sketch", "sketch_on_face", "extrude", "cut",
+                                          "cut_through", "revolve", "fillet", "chamfer") else None
+            self.add_action(primary, operations, LABELS[kind], lambda kind=kind: self.add_feature(kind),
                             None, kind)
         self.add_action(toolbar, edit_menu, "Вписать", self.view.fit, "F", "fit")
         self.saved = self.doc.data
@@ -130,7 +198,8 @@ class Window(QtWidgets.QMainWindow):
         if shortcut:
             action.setShortcut(QtGui.QKeySequence(shortcut))
         menu.addAction(action)
-        toolbar.addAction(action)
+        if toolbar is not None:
+            toolbar.addAction(action)
         return action
 
     def refresh(self, selected=None):
@@ -159,44 +228,62 @@ class Window(QtWidgets.QMainWindow):
             return
         key = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
         feature = next(feature for feature in self.doc.data["features"] if feature["id"] == key)
-        if feature["type"] == "sketch":
+        if feature["type"] in ("sketch", "sketch_on_face"):
             button = QtWidgets.QPushButton("Редактировать эскиз")
             button.clicked.connect(lambda: self.edit_sketch(feature))
-            self.properties.addRow("Плоскость", QtWidgets.QLabel(feature["parameters"]["plane"]))
+            self.properties.addRow("Плоскость", QtWidgets.QLabel(feature["parameters"].get("plane", "Грань")))
             self.properties.addRow(button)
             return
-        fields = self.dimension_fields(self.properties, feature["parameters"])
-        button = QtWidgets.QPushButton("Применить")
-        button.clicked.connect(lambda: self.apply_dimensions(key, fields))
-        self.properties.addRow(button)
+        spec = TYPES[feature["type"]]
+        fields = self.dimension_fields(self.properties, {**spec.defaults, **feature["parameters"]})
+        if fields:
+            button = QtWidgets.QPushButton("Применить")
+            button.clicked.connect(lambda: self.apply_dimensions(key, fields))
+            self.properties.addRow(button)
+        if "edges" in feature["parameters"]:
+            button = QtWidgets.QPushButton("Выбрать рёбра")
+            button.clicked.connect(lambda: self.edit_edges(feature))
+            self.properties.addRow(button)
 
     @staticmethod
     def dimension_fields(layout, parameters):
         fields = {}
         for name, value in parameters.items():
+            if isinstance(value, bool):
+                field = QtWidgets.QCheckBox()
+                field.setChecked(value)
+                layout.addRow(LABELS[name], field)
+                fields[name] = field
+                continue
+            if not isinstance(value, (int, float)):
+                continue
             field = QtWidgets.QDoubleSpinBox()
             field.setObjectName(name)
             field.setDecimals(8)
             field.setRange(-1e9, 1e9)
             field.setValue(value)
-            field.setSuffix(" мм")
+            field.setSuffix(" °" if name == "angle" else "" if name.startswith("dir_") else " мм")
             layout.addRow(LABELS[name], field)
             fields[name] = field
         return fields
 
     def apply_dimensions(self, key, fields):
-        self.apply_dimensions_data(key, {name: field.value() for name, field in fields.items()})
+        self.apply_dimensions_data(key, field_values(fields))
 
     def add_feature(self, kind):
         if kind == "sketch":
             self.edit_sketch()
             return
+        if kind == "sketch_on_face":
+            self.new_face_sketch()
+            return
         spec = TYPES[kind]
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle(LABELS[kind])
         form = QtWidgets.QFormLayout(dialog)
-        fields = self.dimension_fields(form, {name: 10 if positive else 0
-                                               for name, positive in spec.parameters.items()})
+        defaults = {name: spec.defaults.get(name, 360 if name == "angle" else 10 if rule else 0)
+                    for name, rule in spec.parameters.items() if rule in (True, False, bool)}
+        fields = self.dimension_fields(form, defaults)
         inputs = []
         for role in spec.inputs:
             choice = QtWidgets.QComboBox()
@@ -208,17 +295,38 @@ class Window(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.information(self, LABELS[kind],
                                                   "Сначала создай профиль или исходное тело.")
                 return
-            form.addRow("Профиль" if role == "profile" else "Тело", choice)
+            item = self.tree.currentItem()
+            if item is not None:
+                selected = choice.findData(item.data(0, QtCore.Qt.ItemDataRole.UserRole))
+                if selected >= 0:
+                    choice.setCurrentIndex(selected)
+            if inputs and role == "solid" and choice.count() > 1 and choice.currentData() == inputs[0].currentData():
+                choice.setCurrentIndex((choice.currentIndex() + 1) % choice.count())
+            form.addRow("Профиль" if role == "profile" else f"Тело {len(inputs) + 1}", choice)
             inputs.append(choice)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
                                              QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         form.addRow(buttons)
         buttons.rejected.connect(dialog.reject)
 
+        selected_edges = []
+        selected_body = None
+
         def create():
+            nonlocal selected_edges, selected_body
+            keys = [choice.currentData() for choice in inputs]
+            parameters = field_values(fields)
+            if "edges" in spec.parameters:
+                owner = keys[0]
+                dialog_picker = ElementPicker(dialog, self.doc.results[owner][1], "edge",
+                                              selected_edges if owner == selected_body else ())
+                if not dialog_picker.exec():
+                    return
+                selected_edges = [ref for _, ref, _ in dialog_picker.selected()]
+                selected_body = owner
+                parameters["edges"] = selected_edges
             args = {"type": kind, "name": LABELS[kind],
-                    "parameters": {name: field.value() for name, field in fields.items()},
-                    "inputs": [choice.currentData() for choice in inputs]}
+                    "parameters": parameters, "inputs": keys}
             result = self.perform(lambda: dispatch(self.doc, "feature.create", args))
             if result:
                 dialog.accept()
@@ -227,18 +335,48 @@ class Window(QtWidgets.QMainWindow):
         buttons.accepted.connect(create)
         dialog.exec()
 
-    def edit_sketch(self, feature=None):
+    def new_face_sketch(self):
+        bodies = [feature for feature in self.doc.data["features"]
+                  if self.doc.results[feature["id"]][0] == "solid"]
+        if not bodies:
+            QtWidgets.QMessageBox.information(self, LABELS["sketch_on_face"], "Сначала создай тело.")
+            return
+        labels = [f"{i}. {item['name']}" for i, item in enumerate(bodies, 1)]
+        selected = self.tree.currentItem()
+        key = selected.data(0, QtCore.Qt.ItemDataRole.UserRole) if selected else None
+        index = next((i for i, item in enumerate(bodies) if item["id"] == key), len(bodies) - 1)
+        label, ok = QtWidgets.QInputDialog.getItem(self, LABELS["sketch_on_face"], "Тело",
+                                                  labels, index, False)
+        if not ok:
+            return
+        owner = bodies[labels.index(label)]["id"]
+        picker = ElementPicker(self, self.doc.results[owner][1], "face")
+        if picker.exec():
+            self.edit_sketch(support=(owner, picker.selected()[0][1]))
+
+    def edit_edges(self, feature):
+        owner = feature["inputs"][0]
+        picker = ElementPicker(self, self.doc.results[owner][1], "edge", feature["parameters"]["edges"])
+        if picker.exec():
+            self.apply_dimensions_data(feature["id"], {"edges": [ref for _, ref, _ in picker.selected()]})
+
+    def edit_sketch(self, feature=None, support=None):
+        kind = "sketch_on_face" if support else "sketch"
+
         def commit(parameters):
             if feature:
                 return self.apply_dimensions_data(feature["id"], parameters)
             result = self.perform(lambda: dispatch(
                 self.doc, "feature.create",
-                {"type": "sketch", "name": LABELS["sketch"], "parameters": parameters}))
+                {"type": kind, "name": LABELS[kind], "parameters": parameters,
+                 "inputs": [support[0]] if support else []}))
             if result:
                 self.refresh(result["ids"][0])
             return bool(result)
 
-        dialog = SketchDialog(self, feature["parameters"] if feature else None, commit)
+        parameters = feature["parameters"] if feature else (
+            {"face": support[1], "entities": [], "constraints": []} if support else None)
+        dialog = SketchDialog(self, parameters, commit)
         dialog.exec()
 
     def apply_dimensions_data(self, key, parameters):
@@ -316,9 +454,12 @@ class Window(QtWidgets.QMainWindow):
         event.setAccepted(self.confirm_discard())
 
 
+def field_values(fields):
+    return {name: field.isChecked() if isinstance(field, QtWidgets.QCheckBox) else field.value()
+            for name, field in fields.items()}
+
+
 def tool_icon(name):
-    marks = {"open": "↗", "save": "↓", "export": "↑", "undo": "↶", "redo": "↷",
-             "rectangle": "□", "circle": "○", "sketch": "∠", "extrude": "◇", "cut": "⊖", "fit": "⊙"}
     image = QtGui.QPixmap(32, 32)
     image.fill(QtCore.Qt.GlobalColor.transparent)
     painter = QtGui.QPainter(image)
@@ -330,7 +471,7 @@ def tool_icon(name):
     font = painter.font()
     font.setPixelSize(22)
     painter.setFont(font)
-    painter.drawText(image.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, marks[name])
+    painter.drawText(image.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, ICONS[name])
     painter.end()
     return QtGui.QIcon(image)
 

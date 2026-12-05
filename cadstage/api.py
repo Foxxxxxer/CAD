@@ -3,17 +3,28 @@ import sys
 
 from .document import Document, ModelError, TYPES
 from .geometry import EXPORTERS, measure
-from . import sketch
+from . import sketch, topology
+
+
+PARAMETER_TYPES = {list: "array", str: "string", bool: "boolean", dict: "object"}
+
+
+def describe_parameters(spec):
+    parameters = {}
+    for key, rule in spec.parameters.items():
+        description = ({"type": PARAMETER_TYPES[rule]} if isinstance(rule, type)
+                       else {"type": "number", "positive": rule})
+        if key in spec.defaults:
+            description["default"] = spec.defaults[key]
+        parameters[key] = description
+    return parameters
 
 
 def dispatch(doc, method, args):
     if method == "capabilities.list":
         return {"units": {"length": "mm", "volume": "mm³"},
                 "features": {name: {"version": 1, "inputs": spec.inputs, "result": spec.result,
-                                    "parameters": {key: ({"type": "array" if positive is list else "string"}
-                                                         if isinstance(positive, type)
-                                                         else {"type": "number", "positive": positive})
-                                                   for key, positive in spec.parameters.items()}}
+                                    "parameters": describe_parameters(spec)}
                              for name, spec in TYPES.items()},
                 "export": sorted(EXPORTERS), "sketch": {"planes": list(sketch.PLANES),
                     "constraints": {name: {"refs": refs, "dimension": has_value}
@@ -34,14 +45,21 @@ def dispatch(doc, method, args):
     elif method == "geometry.query":
         return [{"id": key, "role": role, "faces": len(shape.Faces), "edges": len(shape.Edges)}
                 for key, (role, shape) in doc.results.items() if args.get("id", key) == key]
+    elif method == "geometry.elements":
+        key, kind = args["id"], args["kind"]
+        if key not in doc.results or kind not in ("face", "edge"):
+            raise ModelError("invalid_selection", "Expected a feature and face or edge selection", key)
+        return [{"label": label, "reference": reference}
+                for label, reference, _ in topology.choices(doc.results[key][1], kind)]
     elif method == "sketch.inspect":
         feature = next((item for item in doc.data["features"]
-                        if item["id"] == args["id"] and item["type"] == "sketch"), None)
+                        if item["id"] == args["id"] and item["type"] in ("sketch", "sketch_on_face")), None)
         if feature is None:
             raise ModelError("missing_sketch", "Sketch was not found", args["id"])
         edges, dof = sketch.solve(feature["parameters"])
         _, issue = sketch.profile(edges)
-        return {"degreesOfFreedom": dof, "profileIssue": issue, "plane": feature["parameters"]["plane"]}
+        return {"degreesOfFreedom": dof, "profileIssue": issue,
+                "plane": feature["parameters"].get("plane"), "face": feature["parameters"].get("face")}
     elif method == "model.measure":
         return measure(doc.require_body())
     elif method == "model.validate":

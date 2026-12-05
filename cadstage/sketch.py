@@ -4,6 +4,7 @@ import math
 from uuid import uuid4
 
 from .geometry import FreeCAD, Part
+from .topology import face_placement
 
 import Sketcher
 
@@ -159,10 +160,17 @@ def profile(edges):
 
 
 def build(parameters):
-    rotation = PLANES[parameters["plane"]]
+    return build_on_plane(parameters, FreeCAD.Placement(FreeCAD.Vector(), PLANES[parameters["plane"]]))
+
+
+def build_on_face(parameters, body):
+    return build_on_plane(parameters, face_placement(body, parameters["face"]))
+
+
+def build_on_plane(parameters, placement):
     edges, _ = solve(parameters)
     shape, _ = profile(edges)
-    shape.Placement = FreeCAD.Placement(FreeCAD.Vector(), rotation).multiply(shape.Placement)
+    shape.Placement = placement.multiply(shape.Placement)
     return shape
 
 

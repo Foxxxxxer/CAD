@@ -101,7 +101,12 @@ class SketchDialog(QtWidgets.QDialog):
         self.canvas.finished.connect(self.finish_polyline)
         self.plane = QtWidgets.QComboBox()
         self.plane.addItems(sketch.PLANES)
-        self.plane.setCurrentText(self.parameters["plane"])
+        if "face" in self.parameters:
+            self.plane.addItem("Плоская грань")
+            self.plane.setCurrentIndex(self.plane.count() - 1)
+            self.plane.setEnabled(False)
+        else:
+            self.plane.setCurrentText(self.parameters["plane"])
         self.plane.currentTextChanged.connect(lambda value: self.parameters.update(plane=value))
         self.tool = QtWidgets.QComboBox()
         for key, (label, _) in TOOLS.items():
