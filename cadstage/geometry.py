@@ -5,6 +5,12 @@ import MeshPart
 import Part
 
 
+class ProfileError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def rectangle(p):
     x, y = p["x"], p["y"]
     w, h = p["width"], p["height"]
@@ -19,7 +25,13 @@ def circle(p):
 
 
 def extrude(p, profile):
-    return profile.extrude(FreeCAD.Vector(0, 0, p["depth"]))
+    faces = profile.Faces
+    if not faces:
+        wires = [Part.Wire(group) for group in Part.sortEdges(profile.Edges)]
+        if any(not wire.isClosed() for wire in wires):
+            raise ProfileError("open_profile", "Контур эскиза не замкнут")
+        raise ProfileError("invalid_profile", "Контуры эскиза не образуют допустимую грань")
+    return profile.extrude(faces[0].normalAt(0, 0) * p["depth"])
 
 
 def cut(p, body, profile):

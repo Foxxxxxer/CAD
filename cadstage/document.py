@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from . import geometry
+from . import geometry, sketch
 
 
 class ModelError(ValueError):
@@ -28,6 +28,7 @@ TYPES = {
     "rectangle": FeatureType(geometry.rectangle,
                              {"x": False, "y": False, "width": True, "height": True}, (), "profile"),
     "circle": FeatureType(geometry.circle, {"x": False, "y": False, "diameter": True}, (), "profile"),
+    "sketch": FeatureType(sketch.build, {"plane": str, "entities": list, "constraints": list}, (), "profile"),
     "extrude": FeatureType(geometry.extrude, {"depth": True}, ("profile",), "solid"),
     "cut": FeatureType(geometry.cut, {"depth": True}, ("solid", "profile"), "solid"),
 }
@@ -61,6 +62,10 @@ def build(data):
             raise ModelError("invalid_parameters", f"Expected {', '.join(spec.parameters)}", key)
         for name, positive in spec.parameters.items():
             value = parameters[name]
+            if isinstance(positive, type):
+                if not isinstance(value, positive):
+                    raise ModelError("invalid_value", f"Expected {positive.__name__}", key, name)
+                continue
             if (type(value) not in (int, float) or not -1e9 <= value <= 1e9
                     or (positive and value <= 0)):
                 raise ModelError("invalid_value", "Expected a finite dimension in range", key, name)
@@ -83,6 +88,8 @@ def build(data):
                 if kind == "cut" and shape.Volume >= shapes[0].Volume:
                     raise ValueError("The cut must remove material")
                 body = shape
+        except (sketch.SketchError, geometry.ProfileError) as error:
+            raise ModelError(error.code, str(error), key) from error
         except Exception as error:
             raise ModelError("build_failed", str(error), key) from error
         results[key] = (spec.result, shape)

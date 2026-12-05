@@ -3,16 +3,21 @@ import sys
 
 from .document import Document, ModelError, TYPES
 from .geometry import EXPORTERS, measure
+from . import sketch
 
 
 def dispatch(doc, method, args):
     if method == "capabilities.list":
         return {"units": {"length": "mm", "volume": "mm³"},
                 "features": {name: {"version": 1, "inputs": spec.inputs, "result": spec.result,
-                                    "parameters": {key: {"type": "number", "positive": positive}
+                                    "parameters": {key: ({"type": "array" if positive is list else "string"}
+                                                         if isinstance(positive, type)
+                                                         else {"type": "number", "positive": positive})
                                                    for key, positive in spec.parameters.items()}}
                              for name, spec in TYPES.items()},
-                "export": sorted(EXPORTERS)}
+                "export": sorted(EXPORTERS), "sketch": {"planes": list(sketch.PLANES),
+                    "constraints": {name: {"refs": refs, "dimension": has_value}
+                                    for name, (_, refs, has_value, _) in sketch.CONSTRAINTS.items()}}}
     if method == "document.open":
         doc.open(args["path"])
     elif method == "document.save":
@@ -29,6 +34,14 @@ def dispatch(doc, method, args):
     elif method == "geometry.query":
         return [{"id": key, "role": role, "faces": len(shape.Faces), "edges": len(shape.Edges)}
                 for key, (role, shape) in doc.results.items() if args.get("id", key) == key]
+    elif method == "sketch.inspect":
+        feature = next((item for item in doc.data["features"]
+                        if item["id"] == args["id"] and item["type"] == "sketch"), None)
+        if feature is None:
+            raise ModelError("missing_sketch", "Sketch was not found", args["id"])
+        edges, dof = sketch.solve(feature["parameters"])
+        _, issue = sketch.profile(edges)
+        return {"degreesOfFreedom": dof, "profileIssue": issue, "plane": feature["parameters"]["plane"]}
     elif method == "model.measure":
         return measure(doc.require_body())
     elif method == "model.validate":

@@ -5,9 +5,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .api import dispatch
 from .document import Document, TYPES
+from .sketch_gui import SketchDialog
 
 
-LABELS = {"rectangle": "Прямоугольник", "circle": "Окружность",
+LABELS = {"rectangle": "Прямоугольник", "circle": "Окружность", "sketch": "Эскиз",
           "extrude": "Выдавливание", "cut": "Вырез",
           "x": "X", "y": "Y", "width": "Ширина", "height": "Высота",
           "diameter": "Диаметр", "depth": "Глубина"}
@@ -158,6 +159,12 @@ class Window(QtWidgets.QMainWindow):
             return
         key = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
         feature = next(feature for feature in self.doc.data["features"] if feature["id"] == key)
+        if feature["type"] == "sketch":
+            button = QtWidgets.QPushButton("Редактировать эскиз")
+            button.clicked.connect(lambda: self.edit_sketch(feature))
+            self.properties.addRow("Плоскость", QtWidgets.QLabel(feature["parameters"]["plane"]))
+            self.properties.addRow(button)
+            return
         fields = self.dimension_fields(self.properties, feature["parameters"])
         button = QtWidgets.QPushButton("Применить")
         button.clicked.connect(lambda: self.apply_dimensions(key, fields))
@@ -178,11 +185,12 @@ class Window(QtWidgets.QMainWindow):
         return fields
 
     def apply_dimensions(self, key, fields):
-        args = {"id": key, "parameters": {name: field.value() for name, field in fields.items()}}
-        if self.perform(lambda: dispatch(self.doc, "feature.update", args)):
-            self.refresh(key)
+        self.apply_dimensions_data(key, {name: field.value() for name, field in fields.items()})
 
     def add_feature(self, kind):
+        if kind == "sketch":
+            self.edit_sketch()
+            return
         spec = TYPES[kind]
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle(LABELS[kind])
@@ -218,6 +226,27 @@ class Window(QtWidgets.QMainWindow):
 
         buttons.accepted.connect(create)
         dialog.exec()
+
+    def edit_sketch(self, feature=None):
+        def commit(parameters):
+            if feature:
+                return self.apply_dimensions_data(feature["id"], parameters)
+            result = self.perform(lambda: dispatch(
+                self.doc, "feature.create",
+                {"type": "sketch", "name": LABELS["sketch"], "parameters": parameters}))
+            if result:
+                self.refresh(result["ids"][0])
+            return bool(result)
+
+        dialog = SketchDialog(self, feature["parameters"] if feature else None, commit)
+        dialog.exec()
+
+    def apply_dimensions_data(self, key, parameters):
+        if self.perform(lambda: dispatch(self.doc, "feature.update",
+                                         {"id": key, "parameters": parameters})):
+            self.refresh(key)
+            return True
+        return False
 
     def perform(self, fn):
         try:
@@ -289,7 +318,7 @@ class Window(QtWidgets.QMainWindow):
 
 def tool_icon(name):
     marks = {"open": "↗", "save": "↓", "export": "↑", "undo": "↶", "redo": "↷",
-             "rectangle": "□", "circle": "○", "extrude": "◇", "cut": "⊖", "fit": "⊙"}
+             "rectangle": "□", "circle": "○", "sketch": "∠", "extrude": "◇", "cut": "⊖", "fit": "⊙"}
     image = QtGui.QPixmap(32, 32)
     image.fill(QtCore.Qt.GlobalColor.transparent)
     painter = QtGui.QPainter(image)
