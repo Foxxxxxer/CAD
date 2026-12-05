@@ -1,0 +1,13 @@
+# CMake build trees and local presets
+/build/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+
+# Local IDE settings
+.vs/
+*.user
+
+# Python client caches and virtual environment
+__pycache__/
+.venv/
